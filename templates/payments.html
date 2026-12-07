@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}M-Pesa — BiasharaSmart AI{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <span class="eyebrow">PAYMENT COLLECTION · DARAJA SANDBOX</span>
+  <h1>M-Pesa payments</h1>
+  <p class="muted">Test an STK Push request and track its callback status. Sandbox transactions are simulated and do not collect real money.</p>
+</section>
+<section class="content-grid">
+  <article class="panel form-panel">
+    <div class="panel-heading"><div><h2>Request an STK Push</h2><p class="muted">Enter a Kenyan test phone number and whole-number amount.</p></div></div>
+    <form method="post" class="stack-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Customer phone number<input name="phone" type="tel" inputmode="tel" placeholder="0712345678" autocomplete="tel" required></label>
+      <label>Amount (KSh)<input name="amount" type="number" min="1" max="150000" step="1" placeholder="100" required></label>
+      <button class="button primary full" type="submit">Send Sandbox STK Push <span>→</span></button>
+    </form>
+    <p class="muted" style="font-size:.88rem;margin-top:14px">Use a test MSISDN supported by your Daraja Sandbox app. A successful request remains pending until the callback is received and checked.</p>
+  </article>
+  <article class="panel">
+    <div class="panel-heading"><div><h2>Recent payment attempts</h2><p class="muted">Latest 50 requests for your business</p></div></div>
+    {% if payments %}
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Phone</th><th>Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>
+      {% for p in payments %}<tr>
+        <td>{{ p.created_at.strftime('%d %b %Y, %H:%M') }}</td><td>{{ p.phone }}</td>
+        <td>KSh {{ "{:,.0f}".format(p.amount) }}</td>
+        <td><strong class="{{ 'positive' if p.status == 'success' else 'negative' if p.status in ['failed','cancelled'] else '' }}">{{ p.status|title }}</strong>{% if p.result_description %}<small class="table-sub">{{ p.result_description }}</small>{% endif %}</td>
+        <td>{{ p.mpesa_receipt or '—' }}</td>
+      </tr>{% endfor %}
+    </tbody></table></div>
+    {% else %}
+    <div class="empty-state"><span>▣</span><strong>No payment attempts yet</strong><p>Your Sandbox STK Push requests will appear here.</p></div>
+    {% endif %}
+  </article>
+</section>
+{% endblock %}
