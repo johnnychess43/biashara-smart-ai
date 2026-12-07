@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Biashara AI Advisor — Biashara Smart AI{% endblock %}
+{% block content %}
+<section class="page-heading"><span class="eyebrow">BUSINESS INTELLIGENCE</span><h1>Biashara AI Advisor</h1><p class="muted">Practical insights generated from the sales, stock and expense records in your workspace.</p></section>
+<section class="metric-grid"><article class="metric-card"><span class="metric-label">Recorded revenue</span><strong>KSh {{ "{:,.2f}".format(revenue) }}</strong></article><article class="metric-card"><span class="metric-label">Recorded expenses</span><strong>KSh {{ "{:,.2f}".format(expense_total) }}</strong></article><article class="metric-card highlight"><span class="metric-label">Estimated operating result</span><strong>KSh {{ "{:,.2f}".format(profit) }}</strong></article><article class="metric-card"><span class="metric-label">Products / sales</span><strong>{{ product_count }} / {{ sales_count }}</strong></article></section>
+<section class="feature-grid advisor-grid">{% for title,body,kind in insights %}<article class="feature-card insight-card"><span class="insight-label {{ kind }}">{{ "ACTION" if kind=="warning" else "INSIGHT" }}</span><h3>{{ title }}</h3><p>{{ body }}</p></article>{% endfor %}</section>
+<div class="notice"><strong>About these insights:</strong> They are rule-based analysis of records you entered, not a human accountant's review or a generative AI model. Recommendations improve as you record complete transactions.</div>
+{% endblock %}
