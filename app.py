@@ -912,6 +912,24 @@ def payments():
                 db.session.commit()
                 flash("STK Push sent. Check the phone and complete the Sandbox prompt. Status updates after Safaricom's callback.", "success")
             return redirect(url_for("payments"))
+        except urllib.error.HTTPError as exc:
+            # Safaricom may return useful JSON explaining a 401/403/4xx response.
+            try:
+                provider_body = exc.read().decode("utf-8", errors="replace")[:800]
+            except Exception:
+                provider_body = ""
+            db.session.rollback()
+            if payment is not None and payment.id is not None:
+                saved_payment = db.session.get(MpesaPayment, payment.id)
+                if saved_payment and saved_payment.status == "initiating":
+                    saved_payment.status = "failed"
+                    saved_payment.result_description = f"Safaricom HTTP {exc.code}"[:255]
+                    db.session.commit()
+            app.logger.warning("Daraja Sandbox HTTP %s response: %s", exc.code, provider_body)
+            if exc.code in (401, 403):
+                flash("Safaricom refused the Sandbox credentials or API access (HTTP %s). Confirm the Consumer Key and Secret are from the same Sandbox app and that the app has the M-Pesa Express product enabled." % exc.code, "error")
+            else:
+                flash("Safaricom Sandbox returned HTTP %s. Check the Daraja app settings and try again." % exc.code, "error")
         except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError) as exc:
             db.session.rollback()
             if payment is not None and payment.id is not None:
