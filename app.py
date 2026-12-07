@@ -473,8 +473,8 @@ def products():
                 photo_bytes = photo.read(5 * 1024 * 1024 + 1)
                 if len(photo_bytes) > 5 * 1024 * 1024:
                     raise ValueError("The product photo must be 5 MB or smaller.")
-                signatures = {"image/jpeg": photo_bytes.startswith(b"\\xff\\xd8\\xff"),
-                              "image/png": photo_bytes.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
+                signatures = {"image/jpeg": photo_bytes.startswith(b"\xff\xd8\xff"),
+                              "image/png": photo_bytes.startswith(b"\x89PNG\r\n\x1a\n"),
                               "image/webp": len(photo_bytes) >= 12 and photo_bytes[:4] == b"RIFF" and photo_bytes[8:12] == b"WEBP"}
                 if not signatures.get(photo.mimetype, False):
                     raise ValueError("The selected file is not a valid JPG, PNG or WEBP image.")
