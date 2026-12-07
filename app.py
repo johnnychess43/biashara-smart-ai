@@ -5,6 +5,7 @@ import secrets
 import smtplib
 import urllib.parse
 import urllib.request
+import urllib.error
 import base64
 import csv
 import io
@@ -859,6 +860,7 @@ def mpesa_access_token():
 @login_required
 def payments():
     if request.method == "POST":
+        payment = None
         try:
             if os.environ.get("MPESA_ENV", "sandbox").strip().lower() != "sandbox":
                 raise RuntimeError("This build is configured for Sandbox only. Set MPESA_ENV=sandbox.")
@@ -912,10 +914,22 @@ def payments():
             return redirect(url_for("payments"))
         except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError) as exc:
             db.session.rollback()
+            if payment is not None and payment.id is not None:
+                saved_payment = db.session.get(MpesaPayment, payment.id)
+                if saved_payment and saved_payment.status == "initiating":
+                    saved_payment.status = "failed"
+                    saved_payment.result_description = str(exc)[:255]
+                    db.session.commit()
             app.logger.warning("M-Pesa Sandbox request could not be started: %s", str(exc)[:200])
             flash(str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Could not reach Safaricom Sandbox. Please try again.", "error")
         except Exception:
             db.session.rollback()
+            if payment is not None and payment.id is not None:
+                saved_payment = db.session.get(MpesaPayment, payment.id)
+                if saved_payment and saved_payment.status == "initiating":
+                    saved_payment.status = "failed"
+                    saved_payment.result_description = "Unexpected error while starting the STK Push request."
+                    db.session.commit()
             app.logger.exception("Unexpected M-Pesa Sandbox error.")
             flash("The payment request could not be started. Check the Daraja settings and try again.", "error")
     history = MpesaPayment.query.filter_by(user_id=current_user.id).order_by(MpesaPayment.created_at.desc()).limit(50).all()
