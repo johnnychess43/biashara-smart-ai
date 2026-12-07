@@ -3,14 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#102b46">
+  <meta name="theme-color" content="#064E3B">
   <meta name="description" content="BiasharaSmart AI helps small businesses track sales, stock, expenses and profit.">
   <title>{% block title %}BiasharaSmart AI{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <meta name="color-scheme" content="light">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">B</span><span>BiasharaSmart <em>AI</em></span></a>
+  <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark" aria-hidden="true">↗</span><span>BiasharaSmart <em>AI</em></span></a>
   {% if current_user.is_authenticated %}
   <nav class="nav-links">
     <a href="{{ url_for('dashboard') }}">Dashboard</a>
