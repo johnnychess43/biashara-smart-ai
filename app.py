@@ -8,6 +8,7 @@ import urllib.request
 import base64
 import csv
 import io
+import mimetypes
 from email.message import EmailMessage
 from datetime import datetime, timedelta, date
 from decimal import Decimal, InvalidOperation
@@ -140,6 +141,15 @@ class MonthlyBudget(db.Model):
     amount = db.Column(db.Numeric(12, 2), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     __table_args__ = (db.UniqueConstraint("user_id", "month", name="uq_budget_user_month"),)
+
+
+class ProductPhoto(db.Model):
+    """Persistent image URL for a product, stored separately to avoid altering existing tables."""
+    id = db.Column(db.Integer, primary_key=True)
+    product_id = db.Column(db.Integer, db.ForeignKey("product.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    image_url = db.Column(db.String(1000), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    product = db.relationship("Product", backref=db.backref("photo", uselist=False, cascade="all, delete-orphan"))
 
 
 class CreditAccount(db.Model):
@@ -409,12 +419,46 @@ def dashboard():
     )
 
 
+
+
+PRODUCT_PHOTO_BUCKET = "product-photos"
+
+def store_product_photo(product_id, file_bytes, content_type):
+    """Upload an image to a public Supabase Storage bucket; credentials stay server-side."""
+    supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not supabase_url or not service_key:
+        raise RuntimeError("Supabase Storage credentials are not configured.")
+    extensions = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+    extension = extensions[content_type]
+    object_path = f"{product_id}/{secrets.token_hex(12)}.{extension}"
+    bucket_url = f"{supabase_url}/storage/v1/bucket"
+    bucket_payload = b'{"id":"product-photos","name":"product-photos","public":true,"file_size_limit":5242880,"allowed_mime_types":["image/jpeg","image/png","image/webp"]}'
+    bucket_request = urllib.request.Request(bucket_url, data=bucket_payload, method="POST", headers={
+        "Authorization": f"Bearer {service_key}", "apikey": service_key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(bucket_request, timeout=12):
+            pass
+    except urllib.error.HTTPError as exc:
+        # 409 means the bucket already exists; any other error is a real setup problem.
+        if exc.code != 409:
+            raise RuntimeError(f"Could not prepare photo storage (HTTP {exc.code}).") from exc
+    upload_url = f"{supabase_url}/storage/v1/object/{PRODUCT_PHOTO_BUCKET}/{urllib.parse.quote(object_path, safe='/')}"
+    upload_request = urllib.request.Request(upload_url, data=file_bytes, method="POST", headers={
+        "Authorization": f"Bearer {service_key}", "apikey": service_key,
+        "Content-Type": content_type, "x-upsert": "false"})
+    with urllib.request.urlopen(upload_request, timeout=25) as response:
+        if response.status not in (200, 201):
+            raise RuntimeError("Supabase Storage did not accept the product photo.")
+    return f"{supabase_url}/storage/v1/object/public/{PRODUCT_PHOTO_BUCKET}/{urllib.parse.quote(object_path, safe='/')}"
+
 @app.route("/products", methods=["GET", "POST"])
 @login_required
 def products():
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         sku = request.form.get("sku", "").strip()[:60] or None
+        photo = request.files.get("photo")
         try:
             quantity = int(request.form.get("quantity", "0"))
             cost_price = positive_amount(request.form.get("cost_price", ""), "cost price")
@@ -423,11 +467,35 @@ def products():
                 raise ValueError("Enter a product name (up to 120 characters).")
             if quantity < 0 or quantity > 100000000:
                 raise ValueError("Stock quantity cannot be negative.")
+            if photo and photo.filename:
+                if photo.mimetype not in {"image/jpeg", "image/png", "image/webp"}:
+                    raise ValueError("Choose a JPG, PNG or WEBP product photo.")
+                photo_bytes = photo.read(5 * 1024 * 1024 + 1)
+                if len(photo_bytes) > 5 * 1024 * 1024:
+                    raise ValueError("The product photo must be 5 MB or smaller.")
+                signatures = {"image/jpeg": photo_bytes.startswith(b"\\xff\\xd8\\xff"),
+                              "image/png": photo_bytes.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
+                              "image/webp": len(photo_bytes) >= 12 and photo_bytes[:4] == b"RIFF" and photo_bytes[8:12] == b"WEBP"}
+                if not signatures.get(photo.mimetype, False):
+                    raise ValueError("The selected file is not a valid JPG, PNG or WEBP image.")
+            else:
+                photo_bytes = None
             product = Product(user_id=current_user.id, name=name, sku=sku, quantity=quantity,
                               cost_price=cost_price, selling_price=selling_price)
             db.session.add(product)
             db.session.commit()
-            flash("Product added to your inventory.", "success")
+            if photo_bytes:
+                try:
+                    image_url = store_product_photo(product.id, photo_bytes, photo.mimetype)
+                    db.session.add(ProductPhoto(product_id=product.id, image_url=image_url))
+                    db.session.commit()
+                    flash("Product and photo added to your inventory.", "success")
+                except Exception:
+                    db.session.rollback()
+                    app.logger.exception("Product photo upload failed for product id %s", product.id)
+                    flash("Product added, but its photo could not be uploaded. Check the Supabase Storage setup and try again.", "warning")
+            else:
+                flash("Product added to your inventory.", "success")
             return redirect(url_for("products"))
         except (ValueError, TypeError) as exc:
             db.session.rollback()
