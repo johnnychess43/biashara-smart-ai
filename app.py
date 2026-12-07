@@ -6,6 +6,8 @@ import smtplib
 import urllib.parse
 import urllib.request
 import base64
+import csv
+import io
 from email.message import EmailMessage
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -118,6 +120,26 @@ class Expense(db.Model):
     amount = db.Column(db.Numeric(12, 2), nullable=False)
     notes = db.Column(db.String(500), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class BusinessContact(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    kind = db.Column(db.String(20), nullable=False)  # customer or supplier
+    name = db.Column(db.String(120), nullable=False)
+    phone = db.Column(db.String(32), nullable=True)
+    email = db.Column(db.String(255), nullable=True)
+    notes = db.Column(db.String(500), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class MonthlyBudget(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    month = db.Column(db.String(7), nullable=False)  # YYYY-MM
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (db.UniqueConstraint("user_id", "month", name="uq_budget_user_month"),)
 
 
 @app.after_request
@@ -441,6 +463,130 @@ def expenses():
             flash(str(__import__("sys").exc_info()[1]), "error")
     expenses_list = Expense.query.filter_by(user_id=current_user.id).order_by(Expense.created_at.desc()).limit(100).all()
     return render_template("expenses.html", expenses=expenses_list)
+
+
+@app.get("/advisor")
+@login_required
+def advisor():
+    products = Product.query.filter_by(user_id=current_user.id).all()
+    sales = Sale.query.filter_by(user_id=current_user.id).all()
+    expenses = Expense.query.filter_by(user_id=current_user.id).all()
+    revenue = sum((x.revenue for x in sales), Decimal("0.00"))
+    cogs = sum((x.cost_of_goods for x in sales), Decimal("0.00"))
+    expense_total = sum((x.amount for x in expenses), Decimal("0.00"))
+    insights = []
+    if not sales:
+        insights.append(("Start with sales records", "Record each sale so the platform can calculate real revenue, margins and product demand.", "info"))
+    else:
+        profit = revenue - cogs - expense_total
+        insights.append(("Your recorded operating result", f"KSh {profit:,.2f} after recorded product costs and expenses. This estimate excludes taxes and costs you have not entered.", "good" if profit >= 0 else "warning"))
+        if revenue > 0:
+            margin = ((revenue-cogs)/revenue)*100
+            insights.append(("Gross margin", f"{margin:.1f}% of recorded sales revenue remains after product costs, before operating expenses.", "good" if margin >= 25 else "warning"))
+    low = [p for p in products if p.quantity <= 5]
+    if low:
+        names = ", ".join(p.name for p in low[:5])
+        insights.append(("Review low stock", f"{len(low)} product(s) have 5 or fewer units: {names}. Check supplier lead times before restocking.", "warning"))
+    else:
+        insights.append(("Stock levels", "No products are currently at or below the 5-unit low-stock threshold.", "good"))
+    ranked = {}
+    for sale in sales:
+        ranked[sale.product_name] = ranked.get(sale.product_name, 0) + sale.quantity
+    if ranked:
+        best = max(ranked, key=ranked.get)
+        insights.append(("Top seller", f"{best} has the highest recorded unit sales ({ranked[best]} units). Check its margin before prioritising more stock.", "good"))
+    if expenses:
+        categories = {}
+        for expense in expenses:
+            categories[expense.category] = categories.get(expense.category, Decimal("0.00")) + expense.amount
+        top_category = max(categories, key=categories.get)
+        insights.append(("Largest recorded expense category", f"{top_category}: KSh {categories[top_category]:,.2f}. Review the entries to see whether any costs can be reduced.", "info"))
+    return render_template("advisor.html", insights=insights, revenue=revenue, expense_total=expense_total,
+                           profit=revenue-cogs-expense_total, sales_count=len(sales), product_count=len(products))
+
+
+@app.get("/reports")
+@login_required
+def reports():
+    sales = Sale.query.filter_by(user_id=current_user.id).order_by(Sale.created_at.desc()).limit(500).all()
+    expenses = Expense.query.filter_by(user_id=current_user.id).order_by(Expense.created_at.desc()).limit(500).all()
+    revenue = sum((x.revenue for x in sales), Decimal("0.00"))
+    cogs = sum((x.cost_of_goods for x in sales), Decimal("0.00"))
+    expense_total = sum((x.amount for x in expenses), Decimal("0.00"))
+    return render_template("reports.html", sales=sales[:10], expenses=expenses[:10], revenue=revenue,
+                           gross_profit=revenue-cogs, expense_total=expense_total,
+                           net_profit=revenue-cogs-expense_total)
+
+
+@app.get("/reports.csv")
+@login_required
+def reports_csv():
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Type", "Date", "Description", "Quantity", "Revenue/Amount KES", "Cost KES", "Gross profit KES"])
+    for sale in Sale.query.filter_by(user_id=current_user.id).order_by(Sale.created_at.asc()).all():
+        writer.writerow(["Sale", sale.created_at.isoformat(), sale.product_name, sale.quantity,
+                         str(sale.revenue), str(sale.cost_of_goods), str(sale.gross_profit)])
+    for expense in Expense.query.filter_by(user_id=current_user.id).order_by(Expense.created_at.asc()).all():
+        writer.writerow(["Expense", expense.created_at.isoformat(), f"{expense.title} ({expense.category})", "",
+                         str(expense.amount), "", ""])
+    response = app.response_class(output.getvalue(), mimetype="text/csv")
+    response.headers["Content-Disposition"] = "attachment; filename=biashara-business-report.csv"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/contacts", methods=["GET", "POST"])
+@login_required
+def contacts():
+    if request.method == "POST":
+        kind = request.form.get("kind", "")
+        name = request.form.get("name", "").strip()
+        phone = request.form.get("phone", "").strip()[:32] or None
+        email = request.form.get("email", "").strip()[:255] or None
+        notes = request.form.get("notes", "").strip()[:500] or None
+        if kind not in {"customer", "supplier"} or not name or len(name) > 120:
+            flash("Choose customer or supplier and enter a valid name.", "error")
+        else:
+            db.session.add(BusinessContact(user_id=current_user.id, kind=kind, name=name,
+                                           phone=phone, email=email, notes=notes))
+            db.session.commit()
+            flash(f"{kind.title()} saved.", "success")
+            return redirect(url_for("contacts"))
+    items = BusinessContact.query.filter_by(user_id=current_user.id).order_by(BusinessContact.name.asc()).all()
+    return render_template("contacts.html", contacts=items)
+
+
+@app.route("/finance", methods=["GET", "POST"])
+@login_required
+def finance():
+    month = datetime.utcnow().strftime("%Y-%m")
+    if request.method == "POST":
+        raw_month = request.form.get("month", "")
+        try:
+            datetime.strptime(raw_month, "%Y-%m")
+            amount = positive_amount(request.form.get("amount", ""), "monthly budget")
+            budget = MonthlyBudget.query.filter_by(user_id=current_user.id, month=raw_month).first()
+            if budget:
+                budget.amount = amount
+            else:
+                db.session.add(MonthlyBudget(user_id=current_user.id, month=raw_month, amount=amount))
+            db.session.commit()
+            flash("Monthly expense budget saved.", "success")
+            return redirect(url_for("finance"))
+        except (ValueError, TypeError):
+            db.session.rollback()
+            flash("Enter a valid month and a budget greater than zero.", "error")
+    budgets = MonthlyBudget.query.filter_by(user_id=current_user.id).order_by(MonthlyBudget.month.desc()).limit(12).all()
+    current_budget = MonthlyBudget.query.filter_by(user_id=current_user.id, month=month).first()
+    start = datetime.strptime(month + "-01", "%Y-%m-%d")
+    next_month = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    spent = sum((e.amount for e in Expense.query.filter(Expense.user_id == current_user.id,
+                Expense.created_at >= start, Expense.created_at < next_month).all()), Decimal("0.00"))
+    budget_amount = current_budget.amount if current_budget else Decimal("0.00")
+    return render_template("finance.html", budgets=budgets, month=month, spent=spent,
+                           budget_amount=budget_amount, remaining=budget_amount-spent)
+
 
 
 @app.get("/health")
