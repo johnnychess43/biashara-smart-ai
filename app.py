@@ -9,6 +9,7 @@ import base64
 import csv
 import io
 import mimetypes
+import json
 from email.message import EmailMessage
 from datetime import datetime, timedelta, date
 from decimal import Decimal, InvalidOperation
@@ -150,6 +151,24 @@ class ProductPhoto(db.Model):
     image_url = db.Column(db.String(1000), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     product = db.relationship("Product", backref=db.backref("photo", uselist=False, cascade="all, delete-orphan"))
+
+
+
+class MpesaPayment(db.Model):
+    """A single STK Push collection attempt; status changes only from Safaricom callback."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    phone = db.Column(db.String(16), nullable=False)
+    amount = db.Column(db.Integer, nullable=False)
+    account_reference = db.Column(db.String(32), nullable=False)
+    merchant_request_id = db.Column(db.String(100), nullable=True, index=True)
+    checkout_request_id = db.Column(db.String(100), nullable=True, unique=True, index=True)
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    result_code = db.Column(db.String(20), nullable=True)
+    result_description = db.Column(db.String(255), nullable=True)
+    mpesa_receipt = db.Column(db.String(40), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = db.Column(db.DateTime, nullable=True)
 
 
 class CreditAccount(db.Model):
@@ -805,6 +824,145 @@ def reports_pdf():
     doc.build(story)
     output.seek(0)
     return send_file(output, as_attachment=True, download_name="biashara-business-report.pdf", mimetype="application/pdf")
+
+
+
+def normalize_mpesa_phone(raw):
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    if digits.startswith("0") and len(digits) == 10:
+        digits = "254" + digits[1:]
+    elif len(digits) == 9 and digits[0] in {"1", "7"}:
+        digits = "254" + digits
+    if len(digits) != 12 or not digits.startswith("254") or digits[3] not in {"1", "7"}:
+        raise ValueError("Enter a valid Kenyan mobile number, e.g. 0712345678 or 254712345678.")
+    return digits
+
+
+def mpesa_access_token():
+    consumer_key = os.environ.get("MPESA_CONSUMER_KEY", "").strip()
+    consumer_secret = os.environ.get("MPESA_CONSUMER_SECRET", "").strip()
+    if not consumer_key or not consumer_secret:
+        raise RuntimeError("Daraja Sandbox Consumer Key and Consumer Secret are not configured in Vercel.")
+    auth = base64.b64encode(f"{consumer_key}:{consumer_secret}".encode()).decode()
+    req = urllib.request.Request(
+        "https://sandbox.safaricom.co.ke/oauth/v1/generate?grant_type=client_credentials",
+        headers={"Authorization": f"Basic {auth}", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        data = json.loads(response.read().decode())
+    token = data.get("access_token")
+    if not token:
+        raise RuntimeError("Daraja did not return an access token.")
+    return token
+
+
+@app.route("/payments", methods=["GET", "POST"])
+@login_required
+def payments():
+    if request.method == "POST":
+        try:
+            if os.environ.get("MPESA_ENV", "sandbox").strip().lower() != "sandbox":
+                raise RuntimeError("This build is configured for Sandbox only. Set MPESA_ENV=sandbox.")
+            phone = normalize_mpesa_phone(request.form.get("phone", ""))
+            raw_amount = request.form.get("amount", "").strip()
+            if not raw_amount.isdigit():
+                raise ValueError("Enter a whole-number amount in KSh.")
+            amount = int(raw_amount)
+            if amount < 1 or amount > 150000:
+                raise ValueError("Sandbox test amount must be between KSh 1 and KSh 150,000.")
+            shortcode = os.environ.get("MPESA_SHORTCODE", "").strip()
+            passkey = os.environ.get("MPESA_PASSKEY", "").strip()
+            callback_url = os.environ.get("MPESA_CALLBACK_URL", "").strip()
+            if not shortcode or not passkey:
+                raise RuntimeError("Add MPESA_SHORTCODE and MPESA_PASSKEY to Vercel Environment Variables.")
+            if not callback_url.startswith("https://"):
+                raise RuntimeError("Set MPESA_CALLBACK_URL to your public HTTPS callback URL.")
+            timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+            password = base64.b64encode(f"{shortcode}{passkey}{timestamp}".encode()).decode()
+            reference = f"BS{current_user.id}{secrets.token_hex(3).upper()}"[:12]
+            payment = MpesaPayment(user_id=current_user.id, phone=phone, amount=amount,
+                                   account_reference=reference, status="initiating")
+            db.session.add(payment)
+            db.session.commit()
+            payload = {
+                "BusinessShortCode": shortcode, "Password": password, "Timestamp": timestamp,
+                "TransactionType": "CustomerPayBillOnline", "Amount": amount,
+                "PartyA": phone, "PartyB": shortcode, "PhoneNumber": phone,
+                "CallBackURL": callback_url, "AccountReference": reference,
+                "TransactionDesc": "Biashara Smart AI test payment"
+            }
+            req = urllib.request.Request(
+                "https://sandbox.safaricom.co.ke/mpesa/stkpush/v1/processrequest",
+                data=json.dumps(payload).encode(),
+                headers={"Authorization": f"Bearer {mpesa_access_token()}",
+                         "Content-Type": "application/json", "Accept": "application/json"},
+                method="POST")
+            with urllib.request.urlopen(req, timeout=25) as response:
+                result = json.loads(response.read().decode())
+            if str(result.get("ResponseCode")) != "0" or not result.get("CheckoutRequestID"):
+                payment.status = "failed"
+                payment.result_description = str(result.get("ResponseDescription") or result.get("errorMessage") or "Safaricom did not accept the request.")[:255]
+                db.session.commit()
+                flash("Safaricom did not accept the STK Push request. Check the details and try again.", "error")
+            else:
+                payment.status = "pending"
+                payment.merchant_request_id = str(result.get("MerchantRequestID") or "")[:100] or None
+                payment.checkout_request_id = str(result["CheckoutRequestID"])[:100]
+                db.session.commit()
+                flash("STK Push sent. Check the phone and complete the Sandbox prompt. Status updates after Safaricom's callback.", "success")
+            return redirect(url_for("payments"))
+        except (ValueError, RuntimeError, urllib.error.URLError, TimeoutError) as exc:
+            db.session.rollback()
+            app.logger.warning("M-Pesa Sandbox request could not be started: %s", str(exc)[:200])
+            flash(str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Could not reach Safaricom Sandbox. Please try again.", "error")
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Unexpected M-Pesa Sandbox error.")
+            flash("The payment request could not be started. Check the Daraja settings and try again.", "error")
+    history = MpesaPayment.query.filter_by(user_id=current_user.id).order_by(MpesaPayment.created_at.desc()).limit(50).all()
+    return render_template("payments.html", payments=history)
+
+
+@app.post("/mpesa/callback")
+def mpesa_callback():
+    data = request.get_json(silent=True) or {}
+    callback = (data.get("Body") or {}).get("stkCallback") or {}
+    checkout_id = str(callback.get("CheckoutRequestID") or "")
+    if not checkout_id:
+        return {"ResultCode": 0, "ResultDesc": "Callback received"}, 200
+    payment = MpesaPayment.query.filter_by(checkout_request_id=checkout_id).first()
+    if not payment:
+        app.logger.warning("M-Pesa callback received for an unknown checkout request.")
+        return {"ResultCode": 0, "ResultDesc": "Callback received"}, 200
+    if payment.status in {"success", "cancelled", "failed"}:
+        return {"ResultCode": 0, "ResultDesc": "Already processed"}, 200
+    result_code = str(callback.get("ResultCode", ""))
+    payment.result_code = result_code[:20]
+    payment.result_description = str(callback.get("ResultDesc") or "")[:255]
+    if result_code == "0":
+        metadata = (callback.get("CallbackMetadata") or {}).get("Item") or []
+        values = {item.get("Name"): item.get("Value") for item in metadata if isinstance(item, dict)}
+        try:
+            paid_amount = int(values.get("Amount"))
+        except (TypeError, ValueError):
+            paid_amount = -1
+        receipt = str(values.get("MpesaReceiptNumber") or "")[:40]
+        callback_phone = str(values.get("PhoneNumber") or "")
+        if paid_amount == payment.amount and callback_phone == payment.phone and receipt:
+            payment.status = "success"
+            payment.mpesa_receipt = receipt
+            payment.completed_at = datetime.utcnow()
+        else:
+            payment.status = "review"
+            payment.result_description = "Callback details did not match the saved payment request; manual review required."
+            app.logger.error("M-Pesa callback mismatch for payment id %s", payment.id)
+    else:
+        payment.status = "cancelled" if result_code in {"1032", "1037"} else "failed"
+        payment.completed_at = datetime.utcnow()
+    db.session.commit()
+    return {"ResultCode": 0, "ResultDesc": "Callback processed"}, 200
+
+
+csrf.exempt(mpesa_callback)
 
 
 @app.get("/health")
