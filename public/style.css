@@ -16,3 +16,14 @@
 .feature-card:hover,.panel:hover{box-shadow:0 12px 30px rgba(6,78,59,.07)}
 .nav-links a:focus-visible,.button:focus-visible,button:focus-visible{outline:3px solid #86efac;outline-offset:3px}
 @media(max-width:620px){.nav-links{justify-content:flex-start;gap:10px 14px}.nav-links>a{white-space:nowrap}.insight-card{padding:20px}}
+
+/* Credit management and downloadable report controls */
+.credit-item{padding:16px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.credit-top,.credit-values,.report-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.credit-top small{display:block;color:var(--muted);margin-top:4px}
+.credit-values{font-size:13px;color:var(--muted)}
+.credit-values strong{color:var(--ink)}
+.payment-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.payment-form input{max-width:190px}
+.report-actions{justify-content:flex-end}
+@media(max-width:640px){.report-actions{justify-content:flex-start}.payment-form input{max-width:100%;width:100%}}
