@@ -9,11 +9,11 @@ import base64
 import csv
 import io
 from email.message import EmailMessage
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
-from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, url_for, send_file
 from flask_login import (
     LoginManager, UserMixin, current_user, login_required, login_user, logout_user
 )
@@ -140,6 +140,31 @@ class MonthlyBudget(db.Model):
     amount = db.Column(db.Numeric(12, 2), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     __table_args__ = (db.UniqueConstraint("user_id", "month", name="uq_budget_user_month"),)
+
+
+class CreditAccount(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    kind = db.Column(db.String(20), nullable=False)  # receivable or payable
+    party_name = db.Column(db.String(120), nullable=False)
+    description = db.Column(db.String(160), nullable=False)
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    paid_amount = db.Column(db.Numeric(12, 2), nullable=False, default=0)
+    due_date = db.Column(db.Date, nullable=True)
+    notes = db.Column(db.String(500), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    @property
+    def balance(self):
+        return self.amount - self.paid_amount
+
+    @property
+    def status(self):
+        if self.balance <= 0:
+            return "Paid"
+        if self.due_date and self.due_date < date.today():
+            return "Overdue"
+        return "Open"
 
 
 @app.after_request
@@ -587,6 +612,131 @@ def finance():
     return render_template("finance.html", budgets=budgets, month=month, spent=spent,
                            budget_amount=budget_amount, remaining=budget_amount-spent)
 
+
+
+@app.route("/credit", methods=["GET", "POST"])
+@login_required
+def credit():
+    if request.method == "POST":
+        kind = request.form.get("kind", "")
+        party = request.form.get("party_name", "").strip()
+        description = request.form.get("description", "").strip()
+        due_raw = request.form.get("due_date", "").strip()
+        notes = request.form.get("notes", "").strip()[:500] or None
+        try:
+            amount = positive_amount(request.form.get("amount", ""), "amount")
+            due_date = datetime.strptime(due_raw, "%Y-%m-%d").date() if due_raw else None
+            if kind not in {"receivable", "payable"}:
+                raise ValueError("Choose money owed to you or money you owe.")
+            if not party or len(party) > 120 or not description or len(description) > 160:
+                raise ValueError("Enter a valid person/business and description.")
+            db.session.add(CreditAccount(user_id=current_user.id, kind=kind, party_name=party,
+                                         description=description, amount=amount,
+                                         due_date=due_date, notes=notes))
+            db.session.commit()
+            flash("Credit record saved.", "success")
+            return redirect(url_for("credit"))
+        except (ValueError, TypeError):
+            db.session.rollback()
+            flash("Check the amount, date and required details, then try again.", "error")
+    records = CreditAccount.query.filter_by(user_id=current_user.id).order_by(CreditAccount.created_at.desc()).all()
+    receivable = sum((x.balance for x in records if x.kind == "receivable"), Decimal("0.00"))
+    payable = sum((x.balance for x in records if x.kind == "payable"), Decimal("0.00"))
+    return render_template("credit.html", records=records, receivable=receivable, payable=payable)
+
+
+@app.post("/credit/<int:record_id>/payment")
+@login_required
+def credit_payment(record_id):
+    record = CreditAccount.query.filter_by(id=record_id, user_id=current_user.id).first_or_404()
+    try:
+        amount = positive_amount(request.form.get("amount", ""), "payment")
+        if amount > record.balance:
+            raise ValueError("Payment cannot exceed the outstanding balance.")
+        record.paid_amount = record.paid_amount + amount
+        db.session.commit()
+        flash("Payment recorded and outstanding balance updated.", "success")
+    except (ValueError, TypeError):
+        db.session.rollback()
+        flash("Enter a valid payment no greater than the outstanding balance.", "error")
+    return redirect(url_for("credit"))
+
+
+@app.get("/reports.xlsx")
+@login_required
+def reports_xlsx():
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+    except ImportError:
+        abort(503)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Transactions"
+    sheet.append(["Type", "Date", "Description", "Quantity", "Revenue / Amount (KES)", "Cost (KES)", "Gross Profit (KES)"])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="064E3B")
+    for sale in Sale.query.filter_by(user_id=current_user.id).order_by(Sale.created_at.asc()).all():
+        sheet.append(["Sale", sale.created_at.strftime("%Y-%m-%d"), sale.product_name, sale.quantity,
+                      float(sale.revenue), float(sale.cost_of_goods), float(sale.gross_profit)])
+    for expense in Expense.query.filter_by(user_id=current_user.id).order_by(Expense.created_at.asc()).all():
+        sheet.append(["Expense", expense.created_at.strftime("%Y-%m-%d"), f"{expense.title} ({expense.category})",
+                      0, float(expense.amount), 0, 0])
+    for column, width in {"A":14,"B":14,"C":34,"D":12,"E":24,"F":16,"G":22}.items():
+        sheet.column_dimensions[column].width = width
+    output=io.BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    return send_file(output, as_attachment=True, download_name="biashara-business-report.xlsx",
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/reports.pdf")
+@login_required
+def reports_pdf():
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    except ImportError:
+        abort(503)
+    sales = Sale.query.filter_by(user_id=current_user.id).order_by(Sale.created_at.asc()).all()
+    expenses = Expense.query.filter_by(user_id=current_user.id).order_by(Expense.created_at.asc()).all()
+    revenue = sum((x.revenue for x in sales), Decimal("0.00"))
+    cogs = sum((x.cost_of_goods for x in sales), Decimal("0.00"))
+    expense_total = sum((x.amount for x in expenses), Decimal("0.00"))
+    output = io.BytesIO()
+    doc = SimpleDocTemplate(output, pagesize=A4, title="Biashara Smart AI Business Report")
+    styles = getSampleStyleSheet()
+    story = [Paragraph("Biashara Smart AI — Business Report", styles["Title"]),
+             Paragraph(f"Business: {current_user.business_name}", styles["Normal"]),
+             Paragraph(f"Generated: {datetime.utcnow():%d %b %Y %H:%M} UTC", styles["Normal"]), Spacer(1, 14)]
+    summary = [["Metric", "Amount (KES)"], ["Recorded revenue", f"{revenue:,.2f}"],
+               ["Cost of goods sold", f"{cogs:,.2f}"], ["Gross profit", f"{revenue-cogs:,.2f}"],
+               ["Recorded expenses", f"{expense_total:,.2f}"],
+               ["Estimated operating result", f"{revenue-cogs-expense_total:,.2f}"]]
+    table = Table(summary, colWidths=[280,150])
+    table.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#064E3B")),
+                               ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.4,colors.HexColor("#D7EADF")),
+                               ("PADDING",(0,0),(-1,-1),7)]))
+    story += [table, Spacer(1, 16), Paragraph("Recent recorded transactions", styles["Heading2"])]
+    rows = [["Type","Date","Description","Amount (KES)"]]
+    for x in sales[-30:]:
+        rows.append(["Sale", x.created_at.strftime("%d %b %Y"), x.product_name[:28], f"{x.revenue:,.2f}"])
+    for x in expenses[-30:]:
+        rows.append(["Expense", x.created_at.strftime("%d %b %Y"), x.title[:28], f"{x.amount:,.2f}"])
+    detail = Table(rows, repeatRows=1, colWidths=[55,80,205,90])
+    detail.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#059669")),
+                                ("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.3,colors.lightgrey),
+                                ("FONTSIZE",(0,0),(-1,-1),8),("PADDING",(0,0),(-1,-1),5)]))
+    story.append(detail)
+    story.append(Spacer(1,10))
+    story.append(Paragraph("This report reflects only transactions entered in this account. It is not an audited financial statement or tax filing.", styles["Italic"]))
+    doc.build(story)
+    output.seek(0)
+    return send_file(output, as_attachment=True, download_name="biashara-business-report.pdf", mimetype="application/pdf")
 
 
 @app.get("/health")
