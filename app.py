@@ -818,18 +818,13 @@ with app.app_context():
     inspector = __import__("sqlalchemy").inspect(db.engine)
     if "user" in inspector.get_table_names() and "phone" not in {column["name"] for column in inspector.get_columns("user")}:
         with db.engine.begin() as connection:
-            connection.exec_driver_sql("ALTER TABLE user ADD COLUMN phone VARCHAR(32)")
+            connection.exec_driver_sql('ALTER TABLE "user" ADD COLUMN phone VARCHAR(32)')
     if "user" in inspector.get_table_names() and "phone_verified" not in {column["name"] for column in inspector.get_columns("user")}:
         with db.engine.begin() as connection:
-            connection.exec_driver_sql("ALTER TABLE user ADD COLUMN phone_verified BOOLEAN NOT NULL DEFAULT FALSE")
+            connection.exec_driver_sql('ALTER TABLE "user" ADD COLUMN phone_verified BOOLEAN NOT NULL DEFAULT FALSE')
     if "password_reset_code" in inspector.get_table_names() and "attempts" not in {column["name"] for column in inspector.get_columns("password_reset_code")}:
         with db.engine.begin() as connection:
             connection.exec_driver_sql("ALTER TABLE password_reset_code ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
-    try:
-        with db.engine.begin() as connection:
-            connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_user_phone ON user (phone)")
-    except Exception:
-        app.logger.exception("Could not create phone lookup index.")
 
 
 if __name__ == "__main__":
