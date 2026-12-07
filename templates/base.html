@@ -19,6 +19,10 @@
     <a href="{{ url_for('products') }}">Inventory</a>
     <a href="{{ url_for('sales') }}">Sales</a>
     <a href="{{ url_for('expenses') }}">Expenses</a>
+    <a href="{{ url_for('advisor') }}">AI Advisor</a>
+    <a href="{{ url_for('reports') }}">Reports</a>
+    <a href="{{ url_for('contacts') }}">Contacts</a>
+    <a href="{{ url_for('finance') }}">Budgets</a>
     <form method="post" action="{{ url_for('logout') }}" class="logout-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="nav-logout" type="submit">Sign out</button></form>
   </nav>
   {% else %}
