@@ -1,8 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Inventory — BiasharaSmart AI{% endblock %}
+{% block title %}Inventory — BiasharaSmart AI<style>
+.photo-picker{display:flex;flex-direction:column;gap:9px}
+.photo-picker input[type=file]{width:100%;padding:12px;border:1px dashed #86b9a2;border-radius:12px;background:#f4fbf7}
+.photo-picker-hint{font-size:.9rem;color:#08764f}
+#photo-preview{width:100%;max-height:190px;object-fit:contain;border-radius:12px;background:#f2f7f4}
+.inventory-thumb{width:54px;height:54px;object-fit:cover;border-radius:10px;border:1px solid #dcebe2}
+.inventory-no-photo{display:inline-grid;place-items:center;width:54px;height:54px;border-radius:10px;background:#edf5ef;font-size:1.35rem}
+</style>
+<script>
+(function(){
+ const input=document.getElementById('product-photo');
+ const preview=document.getElementById('photo-preview');
+ if(!input||!preview)return;
+ input.addEventListener('change',function(){
+   const file=input.files&&input.files[0];
+   if(!file){preview.removeAttribute('src');preview.hidden=true;return;}
+   if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5*1024*1024){
+     input.value='';preview.removeAttribute('src');preview.hidden=true;
+     alert('Choose a JPG, PNG or WEBP photo that is 5 MB or smaller.');return;
+   }
+   preview.src=URL.createObjectURL(file);preview.hidden=false;
+ });
+})();
+</script>
+{% endblock %}
 {% block content %}
 <section class="page-heading"><span class="eyebrow">STOCK CONTROL</span><h1>Your inventory</h1><p class="muted">Add the products you sell and keep an eye on your stock.</p></section>
 <section class="content-grid"><article class="panel form-panel"><div class="panel-heading"><div><h2>Add a product</h2><p class="muted">Use Kenyan shillings (KSh).</p></div></div>
-<form method="post" class="stack-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Product name<input name="name" maxlength="120" placeholder="e.g. 2kg maize flour" required></label><label>SKU / product code <span class="optional">(optional)</span><input name="sku" maxlength="60" placeholder="e.g. FLOUR-02"></label><div class="form-row"><label>Quantity in stock<input name="quantity" type="number" min="0" max="100000000" value="0" required></label><label>Cost price (KSh)<input name="cost_price" type="number" min="0.01" step="0.01" placeholder="100.00" required></label></div><label>Selling price (KSh)<input name="selling_price" type="number" min="0.01" step="0.01" placeholder="130.00" required></label><button class="button primary full" type="submit">Add to inventory <span>→</span></button></form></article>
-<article class="panel"><div class="panel-heading"><div><h2>Products</h2><p class="muted">{{ products|length }} item(s) in your catalogue</p></div></div>{% if products %}<div class="table-wrap"><table><thead><tr><th>Product</th><th>Qty</th><th>Cost</th><th>Sell price</th></tr></thead><tbody>{% for p in products %}<tr><td><strong>{{ p.name }}</strong>{% if p.sku %}<small class="table-sub">{{ p.sku }}</small>{% endif %}</td><td><span class="{{ 'stock-low' if p.quantity <= 5 else 'stock-ok' }}">{{ p.quantity }}</span></td><td>KSh {{ "{:,.2f}".format(p.cost_price) }}</td><td>KSh {{ "{:,.2f}".format(p.selling_price) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><span>▦</span><strong>No products yet</strong><p>Add a product using the form.</p></div>{% endif %}</article></section>
+<form method="post" enctype="multipart/form-data" class="stack-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label>Product name<input name="name" maxlength="120" placeholder="e.g. 2kg maize flour" required></label><label>SKU / product code <span class="optional">(optional)</span><input name="sku" maxlength="60" placeholder="e.g. FLOUR-02"></label><label class="photo-picker">Product photo <span class="optional">(optional · JPG, PNG or WEBP · max 5 MB)</span><input id="product-photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp"><span class="photo-picker-hint">📷 Choose a photo from your device</span><img id="photo-preview" alt="Selected product preview" hidden></label><div class="form-row"><label>Quantity in stock<input name="quantity" type="number" min="0" max="100000000" value="0" required></label><label>Cost price (KSh)<input name="cost_price" type="number" min="0.01" step="0.01" placeholder="100.00" required></label></div><label>Selling price (KSh)<input name="selling_price" type="number" min="0.01" step="0.01" placeholder="130.00" required></label><button class="button primary full" type="submit">Add to inventory <span>→</span></button></form></article>
+<article class="panel"><div class="panel-heading"><div><h2>Products</h2><p class="muted">{{ products|length }} item(s) in your catalogue</p></div></div>{% if products %}<div class="table-wrap"><table><thead><tr><th>Photo</th><th>Product</th><th>Qty</th><th>Cost</th><th>Sell price</th></tr></thead><tbody>{% for p in products %}<tr><td>{% if p.photo %}<img class="inventory-thumb" src="{{ p.photo.image_url }}" alt="{{ p.name }} photo" loading="lazy">{% else %}<span class="inventory-no-photo">📦</span>{% endif %}</td><td><strong>{{ p.name }}</strong>{% if p.sku %}<small class="table-sub">{{ p.sku }}</small>{% endif %}</td><td><span class="{{ 'stock-low' if p.quantity <= 5 else 'stock-ok' }}">{{ p.quantity }}</span></td><td>KSh {{ "{:,.2f}".format(p.cost_price) }}</td><td>KSh {{ "{:,.2f}".format(p.selling_price) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state"><span>▦</span><strong>No products yet</strong><p>Add a product using the form.</p></div>{% endif %}</article></section>
 {% endblock %}
