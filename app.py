@@ -20,11 +20,15 @@ from flask_wtf.csrf import CSRFProtect
 from werkzeug.security import check_password_hash, generate_password_hash
 
 app = Flask(__name__)
-os.makedirs(app.instance_path, exist_ok=True)
 
-database_url = os.environ.get("DATABASE_URL", "sqlite:///" + os.path.join(app.instance_path, "biashara.db"))
+# Vercel functions run from a read-only directory. Use Supabase/Postgres for
+# persistent data; keep only the local-development fallback in writable /tmp.
+database_url = os.environ.get("DATABASE_URL", "sqlite:////tmp/biashara.db").strip()
 if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql://", 1)
+    database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
+elif database_url.startswith("postgresql://"):
+    # requirements.txt installs psycopg v3, so select its SQLAlchemy driver.
+    database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
 app.config.update(
     SECRET_KEY=os.environ.get("SECRET_KEY") or "local-development-key-change-before-deploying",
